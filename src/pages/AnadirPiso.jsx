@@ -3,50 +3,66 @@ import { useNavigate, Link } from 'react-router-dom'
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 
-const CORS_PROXY = 'https://api.allorigins.win/get?url='
-
-async function parsearIdealista(url) {
+// Extrae datos de la URL de Idealista sin hacer fetch
+// Ejemplo: /inmueble/12345678/piso-en-venta-en-carrer-de-provenca-eixample-barcelona/
+function parsearURLIdealista(urlRaw) {
   try {
-    const res = await fetch(CORS_PROXY + encodeURIComponent(url))
-    if (!res.ok) throw new Error('Error de red')
-    const data = await res.json()
-    const html = data.contents
+    const url = new URL(urlRaw.trim())
+    const partes = url.pathname.split('/').filter(Boolean)
+    // partes[0] = 'inmueble', partes[1] = id, partes[2] = slug
+    const slug = partes[2] || ''
 
-    const parser = new DOMParser()
-    const doc = parser.parseFromString(html, 'text/html')
+    // El slug tiene forma: piso-en-venta-en-carrer-de-provenca-eixample-barcelona
+    // Quitamos el tipo y la acción del principio
+    const tiposVivienda = ['piso', 'apartamento', 'casa', 'chalet', 'estudio', 'duplex', 'atico', 'local', 'oficina', 'nave']
+    const acciones = ['en-venta', 'en-alquiler']
 
-    // Título
-    const titulo =
-      doc.querySelector('h1.main-info__title')?.textContent?.trim() ||
-      doc.querySelector('[class*="main-info__title"]')?.textContent?.trim() ||
-      doc.querySelector('h1')?.textContent?.trim() ||
-      ''
+    let resto = slug
 
-    // Precio
-    let precio = null
-    const precioEl =
-      doc.querySelector('.info-data-price') ||
-      doc.querySelector('[class*="price"]') ||
-      doc.querySelector('span.price')
-    if (precioEl) {
-      const txt = precioEl.textContent.replace(/[^\d]/g, '')
-      if (txt) precio = parseInt(txt, 10)
+    // Detectar tipo de inmueble
+    let tipo = ''
+    for (const t of tiposVivienda) {
+      if (resto.startsWith(t + '-')) {
+        tipo = t.charAt(0).toUpperCase() + t.slice(1)
+        resto = resto.slice(t.length + 1)
+        break
+      }
     }
 
-    // Zona / dirección
-    const zona =
-      doc.querySelector('.main-info__title-minor')?.textContent?.trim() ||
-      doc.querySelector('[class*="main-info__title-minor"]')?.textContent?.trim() ||
-      ''
+    // Quitar la acción (en-venta, en-alquiler)
+    for (const a of acciones) {
+      if (resto.startsWith(a + '-en-')) {
+        resto = resto.slice(a.length + 4) // quitar "en-venta-en-" o "en-alquiler-en-"
+        break
+      }
+    }
 
-    // Foto
-    const foto =
-      doc.querySelector('img.detail-image__image')?.src ||
-      doc.querySelector('[class*="detail-image"] img')?.src ||
-      doc.querySelector('.multimediaGallery img')?.src ||
-      ''
+    // Lo que queda es la dirección/zona: carrer-de-provenca-eixample-barcelona
+    // Convertimos guiones a espacios y capitalizamos
+    const direccion = resto
+      .replace(/-/g, ' ')
+      .replace(/\b(de|del|la|el|les|los|las|en|i|y)\b/gi, w => w.toLowerCase())
+      .replace(/\b\w/g, c => c.toUpperCase())
+      .trim()
 
-    return { titulo, precio, zona, foto }
+    // La zona suele ser las últimas 1-2 palabras (barrio + ciudad)
+    // Intentamos separar dirección de zona cogiendo las últimas palabras mayúsculas
+    const palabras = direccion.split(' ')
+    let zona = ''
+    let titulo = tipo || 'Piso'
+
+    if (palabras.length >= 3) {
+      // Las últimas 2 palabras suelen ser barrio + ciudad
+      zona = palabras.slice(-2).join(', ')
+      const callePartes = palabras.slice(0, -2).join(' ')
+      if (callePartes) titulo = `${tipo} en ${callePartes}`.trim()
+      else titulo = `${tipo} en ${zona}`.trim()
+    } else if (palabras.length > 0) {
+      zona = direccion
+      titulo = `${tipo} en ${zona}`.trim()
+    }
+
+    return { titulo, zona, precio: '', foto: '' }
   } catch {
     return null
   }
@@ -55,35 +71,34 @@ async function parsearIdealista(url) {
 export default function AnadirPiso() {
   const navigate = useNavigate()
   const [url, setUrl] = useState('')
-  const [cargando, setCargando] = useState(false)
-  const [form, setForm] = useState({
-    titulo: '',
-    zona: '',
-    precio: '',
-    foto: '',
-    notas: ''
-  })
+  const [form, setForm] = useState({ titulo: '', zona: '', precio: '', foto: '', notas: '' })
   const [modoManual, setModoManual] = useState(false)
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
+  const [info, setInfo] = useState('')
 
-  async function intentarParsear() {
-    if (!url.trim()) return
-    setCargando(true)
+  function handleUrlChange(e) {
+    const val = e.target.value
+    setUrl(val)
     setError('')
-    const datos = await parsearIdealista(url.trim())
-    setCargando(false)
-    setModoManual(true)
-    if (datos && (datos.titulo || datos.precio)) {
-      setForm({
-        titulo: datos.titulo || '',
-        zona: datos.zona || '',
-        precio: datos.precio?.toString() || '',
-        foto: datos.foto || '',
-        notas: ''
-      })
-    } else {
-      setError('No he podido obtener los datos automáticamente. Rellénalo a mano.')
+    setInfo('')
+
+    if (!val.trim()) return
+
+    // Intentar parsear la URL al instante, sin botón
+    const datos = parsearURLIdealista(val)
+    if (datos && (datos.titulo || datos.zona)) {
+      setForm(f => ({
+        ...f,
+        titulo: datos.titulo || f.titulo,
+        zona: datos.zona || f.zona,
+      }))
+      setModoManual(true)
+      setInfo('✓ Datos extraídos de la URL. Solo falta el precio.')
+    } else if (val.includes('idealista.com')) {
+      // URL de Idealista pero no pudimos parsear el slug
+      setModoManual(true)
+      setInfo('URL añadida. Rellena los datos a mano.')
     }
   }
 
@@ -129,33 +144,19 @@ export default function AnadirPiso() {
 
           <div className="form-group">
             <label>URL de Idealista</label>
-            <div className="url-row">
-              <input
-                type="url"
-                placeholder="https://www.idealista.com/inmueble/..."
-                value={url}
-                onChange={e => setUrl(e.target.value)}
-                disabled={cargando}
-              />
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={intentarParsear}
-                disabled={!url.trim() || cargando}
-              >
-                {cargando ? '...' : 'Cargar datos'}
-              </button>
-            </div>
-            <span className="form-hint">Pega el enlace e intento rellenar los datos automáticamente</span>
+            <input
+              type="url"
+              placeholder="https://www.idealista.com/inmueble/..."
+              value={url}
+              onChange={handleUrlChange}
+            />
+            {info && <span className="form-hint form-hint-ok">{info}</span>}
+            {!info && <span className="form-hint">Pega el enlace — extraigo título y zona automáticamente</span>}
           </div>
 
-          {!modoManual && !cargando && (
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => setModoManual(true)}
-            >
-              Rellenar a mano
+          {!modoManual && (
+            <button type="button" className="btn-ghost" onClick={() => setModoManual(true)}>
+              Rellenar a mano sin URL
             </button>
           )}
 
@@ -192,6 +193,7 @@ export default function AnadirPiso() {
                   onChange={e => setForm(f => ({ ...f, precio: e.target.value }))}
                   required
                   min="0"
+                  autoFocus
                 />
               </div>
 
