@@ -1,25 +1,18 @@
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore'
 import { db } from '../firebase'
 
 // Extrae datos de la URL de Idealista sin hacer fetch
-// Ejemplo: /inmueble/12345678/piso-en-venta-en-carrer-de-provenca-eixample-barcelona/
 function parsearURLIdealista(urlRaw) {
   try {
     const url = new URL(urlRaw.trim())
     const partes = url.pathname.split('/').filter(Boolean)
-    // partes[0] = 'inmueble', partes[1] = id, partes[2] = slug
     const slug = partes[2] || ''
-
-    // El slug tiene forma: piso-en-venta-en-carrer-de-provenca-eixample-barcelona
-    // Quitamos el tipo y la acción del principio
     const tiposVivienda = ['piso', 'apartamento', 'casa', 'chalet', 'estudio', 'duplex', 'atico', 'local', 'oficina', 'nave']
     const acciones = ['en-venta', 'en-alquiler']
 
     let resto = slug
-
-    // Detectar tipo de inmueble
     let tipo = ''
     for (const t of tiposVivienda) {
       if (resto.startsWith(t + '-')) {
@@ -28,35 +21,27 @@ function parsearURLIdealista(urlRaw) {
         break
       }
     }
-
-    // Quitar la acción (en-venta, en-alquiler)
     for (const a of acciones) {
       if (resto.startsWith(a + '-en-')) {
-        resto = resto.slice(a.length + 4) // quitar "en-venta-en-" o "en-alquiler-en-"
+        resto = resto.slice(a.length + 4)
         break
       }
     }
 
-    // Lo que queda es la dirección/zona: carrer-de-provenca-eixample-barcelona
-    // Convertimos guiones a espacios y capitalizamos
     const direccion = resto
       .replace(/-/g, ' ')
       .replace(/\b(de|del|la|el|les|los|las|en|i|y)\b/gi, w => w.toLowerCase())
       .replace(/\b\w/g, c => c.toUpperCase())
       .trim()
 
-    // La zona suele ser las últimas 1-2 palabras (barrio + ciudad)
-    // Intentamos separar dirección de zona cogiendo las últimas palabras mayúsculas
     const palabras = direccion.split(' ')
     let zona = ''
     let titulo = tipo || 'Piso'
 
     if (palabras.length >= 3) {
-      // Las últimas 2 palabras suelen ser barrio + ciudad
       zona = palabras.slice(-2).join(', ')
       const callePartes = palabras.slice(0, -2).join(' ')
-      if (callePartes) titulo = `${tipo} en ${callePartes}`.trim()
-      else titulo = `${tipo} en ${zona}`.trim()
+      titulo = callePartes ? `${tipo} en ${callePartes}`.trim() : `${tipo} en ${zona}`.trim()
     } else if (palabras.length > 0) {
       zona = direccion
       titulo = `${tipo} en ${zona}`.trim()
@@ -68,6 +53,78 @@ function parsearURLIdealista(urlRaw) {
   }
 }
 
+// Parsea el texto extraído del PDF de Idealista
+function parsearTextoPDF(texto) {
+  const lineas = texto.split('\n').map(l => l.trim()).filter(Boolean)
+
+  let titulo = ''
+  let zona = ''
+  let precio = ''
+  let habitaciones = ''
+  let metros = ''
+
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i]
+
+    // Precio: buscar patrón "123.456 €" o "1.234.567 €"
+    if (!precio) {
+      const mPrecio = l.match(/^([\d.]+)\s*€/) || l.match(/([\d.]+)\s*€\s*$/)
+      if (mPrecio) {
+        const num = parseInt(mPrecio[1].replace(/\./g, ''), 10)
+        if (num > 10000 && num < 50000000) precio = num.toString()
+      }
+    }
+
+    // Habitaciones y metros: "3 hab. · 90 m²" o "3 habitaciones"
+    if (!habitaciones) {
+      const mHab = l.match(/(\d+)\s*(hab\.|habitaciones?)/i)
+      if (mHab) habitaciones = mHab[1]
+    }
+    if (!metros) {
+      const mM2 = l.match(/(\d+)\s*m²/i)
+      if (mM2) metros = mM2[1]
+    }
+
+    // Título: primera línea que parece descripción de inmueble
+    if (!titulo) {
+      const tiposVivienda = ['Piso', 'Apartamento', 'Casa', 'Chalet', 'Ático', 'Estudio', 'Dúplex', 'Local', 'Oficina']
+      const esTipo = tiposVivienda.some(t => l.startsWith(t))
+      if (esTipo && l.length > 5 && l.length < 120) titulo = l
+    }
+
+    // Zona: buscar líneas con ciudad o barrio conocido (heurística: línea corta después del precio)
+    if (!zona && precio && l.length < 60 && l.length > 3 && !l.match(/^\d/) && !l.includes('€') && !l.match(/m²/i)) {
+      zona = l
+    }
+  }
+
+  // Enriquecer título con hab y m² si los tenemos
+  if (titulo && (habitaciones || metros)) {
+    const extras = [habitaciones ? `${habitaciones} hab.` : '', metros ? `${metros} m²` : ''].filter(Boolean).join(', ')
+    titulo = `${titulo} — ${extras}`
+  }
+
+  return { titulo, zona, precio, foto: '' }
+}
+
+async function leerPDF(archivo) {
+  const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
+  GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString()
+
+  const arrayBuffer = await archivo.arrayBuffer()
+  const pdf = await getDocument({ data: arrayBuffer }).promise
+  let textoCompleto = ''
+
+  for (let i = 1; i <= Math.min(pdf.numPages, 3); i++) {
+    const page = await pdf.getPage(i)
+    const content = await page.getTextContent()
+    const lineas = content.items.map(item => item.str).join('\n')
+    textoCompleto += lineas + '\n'
+  }
+
+  return textoCompleto
+}
+
 export default function AnadirPiso() {
   const navigate = useNavigate()
   const [url, setUrl] = useState('')
@@ -76,6 +133,8 @@ export default function AnadirPiso() {
   const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   const [info, setInfo] = useState('')
+  const [cargandoPDF, setCargandoPDF] = useState(false)
+  const inputPDF = useRef(null)
 
   function handleUrlChange(e) {
     const val = e.target.value
@@ -85,20 +144,48 @@ export default function AnadirPiso() {
 
     if (!val.trim()) return
 
-    // Intentar parsear la URL al instante, sin botón
     const datos = parsearURLIdealista(val)
     if (datos && (datos.titulo || datos.zona)) {
-      setForm(f => ({
-        ...f,
-        titulo: datos.titulo || f.titulo,
-        zona: datos.zona || f.zona,
-      }))
+      setForm(f => ({ ...f, titulo: datos.titulo || f.titulo, zona: datos.zona || f.zona }))
       setModoManual(true)
-      setInfo('✓ Datos extraídos de la URL. Solo falta el precio.')
+      setInfo('✓ Título y zona extraídos de la URL. Añade el precio.')
     } else if (val.includes('idealista.com')) {
-      // URL de Idealista pero no pudimos parsear el slug
       setModoManual(true)
       setInfo('URL añadida. Rellena los datos a mano.')
+    }
+  }
+
+  async function handlePDF(e) {
+    const archivo = e.target.files[0]
+    if (!archivo) return
+    setCargandoPDF(true)
+    setError('')
+    setInfo('')
+    try {
+      const texto = await leerPDF(archivo)
+      const datos = parsearTextoPDF(texto)
+      setForm(f => ({
+        titulo: datos.titulo || f.titulo,
+        zona: datos.zona || f.zona,
+        precio: datos.precio || f.precio,
+        foto: f.foto,
+        notas: f.notas
+      }))
+      setModoManual(true)
+      const campos = []
+      if (datos.titulo) campos.push('título')
+      if (datos.zona) campos.push('zona')
+      if (datos.precio) campos.push('precio')
+      if (campos.length > 0) {
+        setInfo(`✓ Del PDF he extraído: ${campos.join(', ')}. Revisa y completa lo que falte.`)
+      } else {
+        setInfo('PDF leído pero no he encontrado los datos. Rellénalo a mano.')
+      }
+    } catch {
+      setError('No he podido leer el PDF. Prueba a rellenarlo a mano.')
+    } finally {
+      setCargandoPDF(false)
+      e.target.value = ''
     }
   }
 
@@ -142,6 +229,7 @@ export default function AnadirPiso() {
       <main className="main-content">
         <div className="form-card">
 
+          {/* URL */}
           <div className="form-group">
             <label>URL de Idealista</label>
             <input
@@ -150,17 +238,41 @@ export default function AnadirPiso() {
               value={url}
               onChange={handleUrlChange}
             />
-            {info && <span className="form-hint form-hint-ok">{info}</span>}
-            {!info && <span className="form-hint">Pega el enlace — extraigo título y zona automáticamente</span>}
           </div>
+
+          {/* PDF */}
+          <div className="form-group">
+            <label>O sube el PDF del anuncio</label>
+            <div className="pdf-row">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => inputPDF.current?.click()}
+                disabled={cargandoPDF}
+              >
+                {cargandoPDF ? 'Leyendo PDF...' : '📄 Subir PDF de Idealista'}
+              </button>
+              <span className="form-hint" style={{ marginTop: 0 }}>
+                Desde Idealista: Imprimir → Guardar como PDF
+              </span>
+            </div>
+            <input
+              ref={inputPDF}
+              type="file"
+              accept="application/pdf"
+              onChange={handlePDF}
+              style={{ display: 'none' }}
+            />
+          </div>
+
+          {info && <p className="info-msg">{info}</p>}
+          {error && <p className="error-msg">{error}</p>}
 
           {!modoManual && (
             <button type="button" className="btn-ghost" onClick={() => setModoManual(true)}>
-              Rellenar a mano sin URL
+              Rellenar a mano
             </button>
           )}
-
-          {error && <p className="error-msg">{error}</p>}
 
           {modoManual && (
             <form onSubmit={guardar}>
@@ -193,7 +305,6 @@ export default function AnadirPiso() {
                   onChange={e => setForm(f => ({ ...f, precio: e.target.value }))}
                   required
                   min="0"
-                  autoFocus
                 />
               </div>
 

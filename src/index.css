@@ -179,6 +179,8 @@ input, textarea, button { font-family: inherit; font-size: inherit; }
 .form-hint { font-size: 12px; color: var(--text-muted); margin-top: 6px; display: block; }
 .form-hint-ok { color: var(--success) !important; }
 .error-msg { color: var(--danger); font-size: 13px; margin: 8px 0; }
+.info-msg { color: var(--success); font-size: 13px; margin: 8px 0; }
+.pdf-row { display: flex; align-items: center; gap: 12px; }
 
 .url-row { display: flex; gap: 10px; }
 .url-row input { flex: 1; }
