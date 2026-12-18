@@ -141,8 +141,17 @@ async function leerPDF(archivo) {
   for (let i = 1; i <= Math.min(pdf.numPages, 3); i++) {
     const page = await pdf.getPage(i)
     const content = await page.getTextContent()
-    const lineas = content.items.map(item => item.str).join('\n')
-    textoCompleto += lineas + '\n'
+    // Usar hasEOL para saber cuándo hay salto de línea real
+    // Los fragmentos de la misma línea visual se unen con espacio
+    let lineaActual = ''
+    for (const item of content.items) {
+      if (item.str) lineaActual += item.str
+      if (item.hasEOL) {
+        textoCompleto += lineaActual.trim() + '\n'
+        lineaActual = ''
+      }
+    }
+    if (lineaActual.trim()) textoCompleto += lineaActual.trim() + '\n'
   }
 
   return textoCompleto
