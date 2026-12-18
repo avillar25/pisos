@@ -54,6 +54,11 @@ function parsearURLIdealista(urlRaw) {
 }
 
 // Parsea el texto extraído del PDF de Idealista
+// Estructura real del PDF:
+//   "Casa o chalet independiente en venta en Nucli Urbà"  ← título (línea con tipo de inmueble)
+//   "Segur de Calafell, Calafell"                         ← zona (línea siguiente al título)
+//   "420.000 € 2.295 €/m²"                               ← precio (línea con €)
+//   "Garaje incluido 4 hab. 183 m² parcela de 500 m²"    ← características
 function parsearTextoPDF(texto) {
   const lineas = texto.split('\n').map(l => l.trim()).filter(Boolean)
 
@@ -62,44 +67,62 @@ function parsearTextoPDF(texto) {
   let precio = ''
   let habitaciones = ''
   let metros = ''
+  let idxTitulo = -1
+
+  const tiposVivienda = ['Piso', 'Apartamento', 'Casa', 'Chalet', 'Ático', 'Dúplex', 'Duplex', 'Estudio', 'Local', 'Oficina', 'Nave']
 
   for (let i = 0; i < lineas.length; i++) {
     const l = lineas[i]
 
-    // Precio: buscar patrón "123.456 €" o "1.234.567 €"
-    if (!precio) {
-      const mPrecio = l.match(/^([\d.]+)\s*€/) || l.match(/([\d.]+)\s*€\s*$/)
-      if (mPrecio) {
-        const num = parseInt(mPrecio[1].replace(/\./g, ''), 10)
-        if (num > 10000 && num < 50000000) precio = num.toString()
+    // Título: línea que empieza por tipo de inmueble y contiene "en venta" o "en alquiler"
+    if (!titulo) {
+      const esTipo = tiposVivienda.some(t => l.toLowerCase().startsWith(t.toLowerCase()))
+      const esAnuncio = /en venta|en alquiler/i.test(l)
+      if (esTipo && esAnuncio && l.length < 150) {
+        titulo = l
+        idxTitulo = i
       }
     }
 
-    // Habitaciones y metros: "3 hab. · 90 m²" o "3 habitaciones"
+    // Zona: línea inmediatamente después del título (formato "Barrio, Ciudad" o "Ciudad")
+    if (!zona && idxTitulo >= 0 && i === idxTitulo + 1) {
+      // La zona suele ser una línea corta sin números ni €
+      if (!l.match(/\d+\s*€/) && !l.match(/\d+\s*m²/i) && l.length < 80) {
+        zona = l
+      }
+    }
+
+    // Precio: buscar el PRIMER número grande seguido de €
+    // "420.000 €" → separador de miles con punto (ES), hay que multiplicar bien
+    // Ignorar precios por m² (el segundo €/m²)
+    if (!precio) {
+      // Coger todos los precios de la línea y quedarse con el más grande (el total, no el €/m²)
+      const matches = [...l.matchAll(/([\d.]+)\s*€/g)]
+      if (matches.length > 0) {
+        const nums = matches
+          .map(m => parseInt(m[1].replace(/\./g, ''), 10))
+          .filter(n => n > 50000 && n < 50000000) // precio total razonable
+        if (nums.length > 0) {
+          precio = Math.max(...nums).toString()
+        }
+      }
+    }
+
+    // Habitaciones
     if (!habitaciones) {
       const mHab = l.match(/(\d+)\s*(hab\.|habitaciones?)/i)
       if (mHab) habitaciones = mHab[1]
     }
+
+    // Metros construidos (el primero que aparezca, antes de "útiles")
     if (!metros) {
-      const mM2 = l.match(/(\d+)\s*m²/i)
+      const mM2 = l.match(/(\d+)\s*m²\s*construidos/i) || l.match(/(\d+)\s*m²(?!\s*útiles)/i)
       if (mM2) metros = mM2[1]
-    }
-
-    // Título: primera línea que parece descripción de inmueble
-    if (!titulo) {
-      const tiposVivienda = ['Piso', 'Apartamento', 'Casa', 'Chalet', 'Ático', 'Estudio', 'Dúplex', 'Local', 'Oficina']
-      const esTipo = tiposVivienda.some(t => l.startsWith(t))
-      if (esTipo && l.length > 5 && l.length < 120) titulo = l
-    }
-
-    // Zona: buscar líneas con ciudad o barrio conocido (heurística: línea corta después del precio)
-    if (!zona && precio && l.length < 60 && l.length > 3 && !l.match(/^\d/) && !l.includes('€') && !l.match(/m²/i)) {
-      zona = l
     }
   }
 
-  // Enriquecer título con hab y m² si los tenemos
-  if (titulo && (habitaciones || metros)) {
+  // Enriquecer título con hab y m² si los tenemos y no están ya
+  if (titulo && (habitaciones || metros) && !titulo.includes('hab')) {
     const extras = [habitaciones ? `${habitaciones} hab.` : '', metros ? `${metros} m²` : ''].filter(Boolean).join(', ')
     titulo = `${titulo} — ${extras}`
   }
@@ -164,6 +187,19 @@ export default function AnadirPiso() {
     try {
       const texto = await leerPDF(archivo)
       const datos = parsearTextoPDF(texto)
+
+      // Intentar extraer la URL limpia del pie de página del PDF
+      // El PDF de Idealista incluye la URL en el pie: "https://www.idealista.com/inmueble/12345678/..."
+      if (!url) {
+        const mUrl = texto.match(/https:\/\/www\.idealista\.com\/inmueble\/\d+\/[^\s?]*/i)
+        if (mUrl) {
+          try {
+            const u = new URL(mUrl[0])
+            setUrl(u.origin + u.pathname)
+          } catch { /* ignorar */ }
+        }
+      }
+
       setForm(f => ({
         titulo: datos.titulo || f.titulo,
         zona: datos.zona || f.zona,
@@ -200,8 +236,14 @@ export default function AnadirPiso() {
     try {
       const precio = Number(form.precio)
       const hoy = new Date().toISOString().split('T')[0]
+      // Limpiar URL de parámetros de tracking de Idealista
+      let urlLimpia = url.trim()
+      try {
+        const u = new URL(urlLimpia)
+        urlLimpia = u.origin + u.pathname
+      } catch { /* si no es URL válida, dejamos como está */ }
       await addDoc(collection(db, 'pisos'), {
-        url: url.trim(),
+        url: urlLimpia,
         titulo: form.titulo.trim(),
         zona: form.zona.trim(),
         foto: form.foto.trim(),
