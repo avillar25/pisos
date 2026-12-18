@@ -1,7 +1,23 @@
 import { useState, useRef } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { collection, addDoc, serverTimestamp } from 'firebase/firestore'
-import { db } from '../firebase'
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage'
+import { db, storage, auth } from '../firebase'
+
+async function subirFotoAStorage(dataUrl) {
+  if (!dataUrl || !dataUrl.startsWith('data:')) return ''
+  try {
+    const res = await fetch(dataUrl)
+    const blob = await res.blob()
+    const uid = auth.currentUser?.uid || 'anon'
+    const nombre = `fotos/${uid}/${Date.now()}.jpg`
+    const storageRef = ref(storage, nombre)
+    await uploadBytes(storageRef, blob, { contentType: 'image/jpeg' })
+    return await getDownloadURL(storageRef)
+  } catch {
+    return ''
+  }
+}
 
 // Extrae datos de la URL de Idealista sin hacer fetch
 function parsearURLIdealista(urlRaw) {
@@ -278,17 +294,22 @@ export default function AnadirPiso() {
     try {
       const precio = Number(form.precio)
       const hoy = new Date().toISOString().split('T')[0]
-      // Limpiar URL de parámetros de tracking de Idealista
+      // Limpiar URL de parámetros de tracking
       let urlLimpia = url.trim()
-      try {
-        const u = new URL(urlLimpia)
-        urlLimpia = u.origin + u.pathname
-      } catch { /* si no es URL válida, dejamos como está */ }
+      try { const u = new URL(urlLimpia); urlLimpia = u.origin + u.pathname } catch { /* ok */ }
+
+      // Subir foto a Storage si es un dataURL del PDF
+      let fotoFinal = form.foto
+      if (form.foto?.startsWith('data:')) {
+        setInfo('Subiendo foto...')
+        fotoFinal = await subirFotoAStorage(form.foto)
+      }
+
       await addDoc(collection(db, 'pisos'), {
         url: urlLimpia,
+        foto: fotoFinal,
         titulo: form.titulo.trim(),
         zona: form.zona.trim(),
-        foto: form.foto.trim(),
         notas: form.notas.trim(),
         precioInicial: precio,
         historial: [{ precio, fecha: hoy }],

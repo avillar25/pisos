@@ -82,15 +82,16 @@ export default function PisoDetalle() {
 
         {/* Columna izquierda: info + foto */}
         <div className="detalle-left">
-          {piso.foto && (
-            <div className="detalle-foto">
-              <img src={piso.foto} alt={piso.titulo} />
-            </div>
-          )}
+          <div className="detalle-foto">
+            {piso.foto
+              ? <img src={piso.foto} alt={piso.titulo} />
+              : <div className="detalle-foto-empty">🏠</div>
+            }
+          </div>
           <div className="detalle-info-card">
             {piso.zona && <p className="detalle-zona">📍 {piso.zona}</p>}
 
-            <div className="precios-row">
+            <div className="precios-row" style={{ gap: 6 }}>
               <div className="precio-box">
                 <span className="precio-label">Precio inicial</span>
                 <span className="precio-valor">{formatPrecio(precioInicial)}</span>
@@ -99,11 +100,16 @@ export default function PisoDetalle() {
                 <span className="precio-label">Precio actual</span>
                 <span className="precio-valor precio-actual">{formatPrecio(precioActual)}</span>
               </div>
-              <div className={`precio-box ${diferencia < 0 ? 'diff-baja' : diferencia > 0 ? 'diff-sube' : ''}`}>
+              <div className={`precio-box ${diferencia < 0 ? 'diff-baja-box' : diferencia > 0 ? 'diff-sube-box' : ''}`}>
                 <span className="precio-label">Diferencia</span>
                 <span className="precio-valor">
-                  {diferencia !== 0 ? (diferencia < 0 ? '▼ ' : '▲ ') : '—'}
-                  {diferencia !== 0 && <>{formatPrecio(Math.abs(diferencia))}<small> ({Math.abs(pct)}%)</small></>}
+                  {diferencia === 0 ? '—' : (
+                    <>
+                      {diferencia < 0 ? '▼ ' : '▲ '}
+                      {formatPrecio(Math.abs(diferencia))}
+                      <small>({Math.abs(pct)}%)</small>
+                    </>
+                  )}
                 </span>
               </div>
             </div>
