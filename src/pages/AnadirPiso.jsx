@@ -131,18 +131,19 @@ function parsearTextoPDF(texto) {
 }
 
 async function leerPDF(archivo) {
-  const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist')
+  const { getDocument, GlobalWorkerOptions, OPS } = await import('pdfjs-dist')
   GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString()
 
   const arrayBuffer = await archivo.arrayBuffer()
   const pdf = await getDocument({ data: arrayBuffer }).promise
   let textoCompleto = ''
+  let fotoDataUrl = ''
 
   for (let i = 1; i <= Math.min(pdf.numPages, 3); i++) {
     const page = await pdf.getPage(i)
+
+    // Extraer texto respetando saltos de línea reales
     const content = await page.getTextContent()
-    // Usar hasEOL para saber cuándo hay salto de línea real
-    // Los fragmentos de la misma línea visual se unen con espacio
     let lineaActual = ''
     for (const item of content.items) {
       if (item.str) lineaActual += item.str
@@ -152,9 +153,41 @@ async function leerPDF(archivo) {
       }
     }
     if (lineaActual.trim()) textoCompleto += lineaActual.trim() + '\n'
+
+    // Extraer la primera imagen grande de la página 1 como foto del piso
+    if (i === 1 && !fotoDataUrl) {
+      try {
+        const ops = await page.getOperatorList()
+        const objs = page.commonObjs
+        for (let j = 0; j < ops.fnArray.length; j++) {
+          if (ops.fnArray[j] === OPS.paintImageXObject || ops.fnArray[j] === OPS.paintJpegXObject) {
+            const imgName = ops.argsArray[j][0]
+            await new Promise(resolve => {
+              page.objs.get(imgName, (img) => {
+                if (img && img.bitmap && img.width > 200 && img.height > 150) {
+                  try {
+                    // Redimensionar a max 600px para no superar límite de Firestore
+                    const maxW = 600
+                    const scale = Math.min(1, maxW / img.width)
+                    const canvas = document.createElement('canvas')
+                    canvas.width = Math.round(img.width * scale)
+                    canvas.height = Math.round(img.height * scale)
+                    const ctx = canvas.getContext('2d')
+                    ctx.drawImage(img.bitmap, 0, 0, canvas.width, canvas.height)
+                    fotoDataUrl = canvas.toDataURL('image/jpeg', 0.75)
+                  } catch { /* ignorar */ }
+                }
+                resolve()
+              })
+            })
+            if (fotoDataUrl) break
+          }
+        }
+      } catch { /* si falla la extracción de imagen, continuar sin foto */ }
+    }
   }
 
-  return textoCompleto
+  return { texto: textoCompleto, foto: fotoDataUrl }
 }
 
 export default function AnadirPiso() {
@@ -194,11 +227,10 @@ export default function AnadirPiso() {
     setError('')
     setInfo('')
     try {
-      const texto = await leerPDF(archivo)
+      const { texto, foto: fotoExtraida } = await leerPDF(archivo)
       const datos = parsearTextoPDF(texto)
 
       // Intentar extraer la URL limpia del pie de página del PDF
-      // El PDF de Idealista incluye la URL en el pie: "https://www.idealista.com/inmueble/12345678/..."
       if (!url) {
         const mUrl = texto.match(/https:\/\/www\.idealista\.com\/inmueble\/\d+\/[^\s?]*/i)
         if (mUrl) {
@@ -213,7 +245,7 @@ export default function AnadirPiso() {
         titulo: datos.titulo || f.titulo,
         zona: datos.zona || f.zona,
         precio: datos.precio || f.precio,
-        foto: f.foto,
+        foto: fotoExtraida || f.foto,
         notas: f.notas
       }))
       setModoManual(true)
@@ -221,6 +253,7 @@ export default function AnadirPiso() {
       if (datos.titulo) campos.push('título')
       if (datos.zona) campos.push('zona')
       if (datos.precio) campos.push('precio')
+      if (fotoExtraida) campos.push('foto')
       if (campos.length > 0) {
         setInfo(`✓ Del PDF he extraído: ${campos.join(', ')}. Revisa y completa lo que falte.`)
       } else {

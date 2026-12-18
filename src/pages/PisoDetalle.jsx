@@ -75,12 +75,6 @@ export default function PisoDetalle() {
           <h1 className="header-titulo">{piso.titulo || 'Piso sin título'}</h1>
         </div>
         <div className="header-right">
-          {piso.url && (
-            <a href={piso.url} target="_blank" rel="noopener noreferrer" className="btn-secondary">
-              Ver en Idealista ↗
-            </a>
-          )}
-          <button className="btn-danger-ghost" onClick={() => setConfirmDelete(true)}>Eliminar</button>
         </div>
       </header>
 
@@ -108,9 +102,8 @@ export default function PisoDetalle() {
               <div className={`precio-box ${diferencia < 0 ? 'diff-baja' : diferencia > 0 ? 'diff-sube' : ''}`}>
                 <span className="precio-label">Diferencia</span>
                 <span className="precio-valor">
-                  {diferencia !== 0 ? (diferencia < 0 ? '▼ ' : '▲ ') : ''}
-                  {formatPrecio(Math.abs(diferencia))}
-                  <small> ({Math.abs(pct)}%)</small>
+                  {diferencia !== 0 ? (diferencia < 0 ? '▼ ' : '▲ ') : '—'}
+                  {diferencia !== 0 && <>{formatPrecio(Math.abs(diferencia))}<small> ({Math.abs(pct)}%)</small></>}
                 </span>
               </div>
             </div>
@@ -121,6 +114,17 @@ export default function PisoDetalle() {
                 <p>{piso.notas}</p>
               </div>
             )}
+
+            <div className="detalle-acciones" style={{ marginTop: 18 }}>
+              {piso.url && (
+                <a href={piso.url} target="_blank" rel="noopener noreferrer" className="btn-idealista">
+                  🔗 Ver en Idealista
+                </a>
+              )}
+              <button className="btn-danger-ghost" onClick={() => setConfirmDelete(true)}>
+                Eliminar piso
+              </button>
+            </div>
           </div>
         </div>
 
